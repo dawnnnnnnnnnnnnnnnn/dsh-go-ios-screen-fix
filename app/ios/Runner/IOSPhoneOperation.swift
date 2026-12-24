@@ -40,7 +40,7 @@ struct IOSPhoneOperation {
     case .tapXY:
       allowed = ["observation", "x", "y"]
       _ = try requiredString("observation", limit: 96)
-      _ = try integer("x", in: 0...32767); _ = try integer("y", in: 0...32767)
+      _ = try number("x", in: 0...32767); _ = try number("y", in: 0...32767)
     case .type:
       allowed = ["screen", "id", "text", "submit"]
       _ = try requiredString("screen", limit: 96); _ = try integer("id", in: 1...400)
@@ -115,7 +115,9 @@ struct IOSPhoneOperation {
     case .open: return "打开应用：\(Self.quotedDisplay(parameters["app"] as? String ?? ""))。\n可能建立屏幕控制通道并读取打开后的屏幕；系统接受启动不代表应用已到前台。"
     case .screen: return "建立本次任务的屏幕控制通道（系统可能显示共享提示），读取一张屏幕并在本机识别文字。识别出的文字" + (wantsImage ? "和标号截图" : "") + "将发送给本次会话。"
     case .tap: return (parameters["long"] as? Bool == true ? "长按" : "点击") + "屏幕 \(Self.quotedDisplay(screen ?? "")) 的编号 \(parameters["id"] as? Int ?? 0)。" + target
-    case .tapXY: return "点击截图 \(Self.quotedDisplay(screen ?? "")) 中的像素坐标 (\(parameters["x"] as? Int ?? 0), \(parameters["y"] as? Int ?? 0))。"
+    case .tapXY:
+      let x = Self.coordinateText(parameters["x"]), y = Self.coordinateText(parameters["y"])
+      return "点击截图 \(Self.quotedDisplay(screen ?? "")) 中的像素坐标或比例坐标 (\(x), \(y))。"
     case .type:
       let displayedText = Self.quotedDisplay(text ?? "", scalarLimit: nil)
       var message = "在屏幕 \(Self.quotedDisplay(screen ?? "")) 的编号 \(parameters["id"] as? Int ?? 0) 输入以下全文，并替换原内容：\n\(displayedText)" + target
@@ -262,6 +264,24 @@ struct IOSPhoneOperation {
     guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
       throw IOSPhoneOperationError(message: "参数 \(key) 必须是布尔值。")
     }
+  }
+  private static func coordinateText(_ value: Any?) -> String {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      number.doubleValue.isFinite else { return "0" }
+    let value = number.doubleValue
+    if value.rounded() == value, abs(value) <= Double(Int.max) { return String(Int(value)) }
+    var text = String(format: "%.4f", value)
+    while text.hasSuffix("0") { text.removeLast() }
+    if text.hasSuffix(".") { text.removeLast() }
+    return text
+  }
+  private func number(_ key: String, in range: ClosedRange<Double>) throws -> Double {
+    guard let number = parameters[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      number.doubleValue.isFinite,
+      number.doubleValue >= range.lowerBound, number.doubleValue <= range.upperBound else {
+      throw IOSPhoneOperationError(message: "参数 \(key) 必须是范围内的数值。")
+    }
+    return number.doubleValue
   }
   private func integer(_ key: String, in range: ClosedRange<Int>) throws -> Int {
     guard let number = parameters[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),

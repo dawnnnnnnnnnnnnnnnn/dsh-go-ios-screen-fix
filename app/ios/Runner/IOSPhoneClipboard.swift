@@ -22,33 +22,23 @@ protocol IOSPhonePasteboardClient {
 
 @MainActor
 private final class IOSPhoneSystemPasteboard: IOSPhonePasteboardClient {
-  /// Reads need this app in front: iOS shows a paste-permission prompt otherwise
-  /// and refuses outright in the background.
-  private var readable: UIPasteboard? {
+  private var board: UIPasteboard? {
     guard UIApplication.shared.applicationState == .active,
       UIApplication.shared.isProtectedDataAvailable else { return nil }
     return UIPasteboard.general
   }
-  /// Writes do not need the app in front — only unlocked data protection. Keeping
-  /// these apart is what lets typing stage its text after the target has taken
-  /// the foreground; before this, the write was silently dropped because the read
-  /// gate returned nil.
-  private var writable: UIPasteboard? {
-    guard UIApplication.shared.isProtectedDataAvailable else { return nil }
-    return UIPasteboard.general
-  }
-  var changeCount: Int { readable?.changeCount ?? -1 }
-  var itemCount: Int { readable?.numberOfItems ?? -1 }
-  func types() -> [[String]]? { readable?.types(forItemSet: nil) }
+  var changeCount: Int { board?.changeCount ?? -1 }
+  var itemCount: Int { board?.numberOfItems ?? -1 }
+  func types() -> [[String]]? { board?.types(forItemSet: nil) }
   func data(type: String, item: Int) -> Data? {
-    guard let values = readable?.data(forPasteboardType: type, inItemSet: IndexSet(integer: item)),
+    guard let values = board?.data(forPasteboardType: type, inItemSet: IndexSet(integer: item)),
       values.count == 1 else { return nil }
     return values[0]
   }
   func replace(_ items: [[String: Any]], expires: Date?) {
     var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
     if let expires { options[.expirationDate] = expires }
-    writable?.setItems(items, options: options)
+    board?.setItems(items, options: options)
   }
 }
 
@@ -113,38 +103,22 @@ final class IOSPhoneClipboard {
   /// access. It then brings the user back for a separate foreground staging tap.
   /// Closures are native implementation dependencies, never tool parameters.
   func prepare<Focus>(text: String, preflight: () async throws -> Focus,
-                      confirm: () async -> Bool, allowUnreadableClipboard: Bool = false,
-                      current: @escaping () -> Bool) async throws -> Prepared<Focus> {
+                      confirm: () async -> Bool, current: @escaping () -> Bool) async throws -> Prepared<Focus> {
     guard preparation == nil, !busy, lease == nil else { throw IOSPhoneClipboardError.pending }
     guard current(), !Task.isCancelled else { throw IOSPhoneClipboardError.stale }
     guard !text.isEmpty, text.utf8.count <= 4096, !text.contains("\0") else { throw IOSPhoneClipboardError.tooLarge }
     let operation = UUID(); preparation = operation
     defer { if preparation == operation { preparation = nil } }
-    // Order is fixed by contract: the target must be focusable before the user is
-    // asked to stage a clipboard, and a failed preflight must not read or touch
-    // the pasteboard at all. Writing between the two is not available.
     let focus = try await preflight()
     guard current(), !Task.isCancelled else { throw IOSPhoneClipboardError.stale }
     guard await confirm() else { throw IOSPhoneClipboardError.denied }
     guard current(), !Task.isCancelled, foreground() else { throw IOSPhoneClipboardError.foreground }
-    return Prepared(id: try await begin(text: text, current: current,
-      allowUnreadable: allowUnreadableClipboard), focus: focus)
-  }
-
-  /// Last-resort write when the previous clipboard cannot be read: no snapshot,
-  /// no restoration, but the text does land on the pasteboard.
-  private func writeWithoutSnapshot(text: String) throws -> UUID {
-    let saved = Lease(original: [], text: text)
-    lease = saved
-    client.replace([[Self.textType: saved.temporaryText, Self.markerType: saved.marker]],
-      expires: Date().addingTimeInterval(10 * 60))
-    if foreground() { saved.writtenCount = client.changeCount }
-    return saved.id
+    return Prepared(id: try await begin(text: text, current: current), focus: focus)
   }
 
   /// Only prepare's successful preflight and real foreground confirmation reach
   /// this method. A failure after replace retains the original for restoration.
-  private func begin(text: String, current: @escaping () -> Bool, allowUnreadable: Bool = false) async throws -> UUID {
+  private func begin(text: String, current: @escaping () -> Bool) async throws -> UUID {
     guard !busy, lease == nil else { throw IOSPhoneClipboardError.pending }
     guard foreground(), current(), !Task.isCancelled else { throw IOSPhoneClipboardError.foreground }
     guard !text.isEmpty, text.utf8.count <= 4096, !text.contains("\0") else { throw IOSPhoneClipboardError.tooLarge }
@@ -155,19 +129,7 @@ final class IOSPhoneClipboard {
     let number = client.itemCount
     guard (0...16).contains(number) else { throw IOSPhoneClipboardError.tooLarge }
     let types: [[String]]? = number == 0 ? [] : client.types()
-    // The snapshot exists only so the previous clipboard can be restored later.
-    // iOS refuses pasteboard reads in the background and under some privacy
-    // states, so this used to throw ERR_PHONE_CLIPBOARD_UNAVAILABLE and kill the
-    // whole clipboard-typing path — while the write itself would have worked.
-    // Losing the snapshot costs the user their old clipboard; losing the input
-    // costs them the task. Write anyway, with an empty snapshot.
-    guard let types, types.count == number else {
-      // Production tolerates an unreadable clipboard so typing still works; the
-      // strict path keeps refusing, because overwriting a pasteboard you could
-      // not read can destroy what the user had there.
-      if allowUnreadable { return try writeWithoutSnapshot(text: text) }
-      throw IOSPhoneClipboardError.unavailable
-    }
+    guard let types, types.count == number else { throw IOSPhoneClipboardError.unavailable }
     var snapshot: [[String: Data]] = []
     var bytes = 0
     for (index, representations) in types.enumerated() {

@@ -97,8 +97,6 @@ final class IOSPhoneOperationTests: XCTestCase {
       ("scroll", ["screen": "s1", "direction": "down"], "id"),
       ("collect", ["screen": "s1"], "list"),
       ("collect", ["screen": "s1", "list": 1], "max_pages"),
-      ("tap_xy", ["observation": "s1", "y": 0], "x"),
-      ("tap_xy", ["observation": "s1", "x": 0], "y"),
     ]
     let invalidValues: [Any] = [true, false, 1.5, -0.5, "1", NSNull()]
     for (method, base, key) in fields {
@@ -107,9 +105,36 @@ final class IOSPhoneOperationTests: XCTestCase {
         XCTAssertThrowsError(try plan(method, input))
       }
     }
-    for number in ["1e309", "1e308", "-1", "32768", "1.25"] {
+    let xyFields: [(String, [String: Any], String)] = [
+      ("tap_xy", ["observation": "s1", "y": 0], "x"),
+      ("tap_xy", ["observation": "s1", "x": 0], "y"),
+    ]
+    for (method, base, key) in xyFields {
+      for invalid in [true, false, "1", NSNull()] as [Any] {
+        var input = base; input[key] = invalid
+        XCTAssertThrowsError(try plan(method, input))
+      }
+    }
+    for number in ["1e309", "1e308", "-1", "32768"] {
       let raw = "{\"observation\":\"s1\",\"x\":\(number),\"y\":0}"
       XCTAssertThrowsError(try IOSPhoneOperation(request(method: "tap_xy", raw: raw)))
+    }
+  }
+
+  func testTapXYAcceptsFractionalCoordinatesAndDescribesThem() throws {
+    let normalized = try IOSPhoneOperation(request(method: "tap_xy",
+      raw: "{\"observation\":\"s1\",\"x\":0.784,\"y\":0.962}"))
+    XCTAssertEqual((normalized.parameters["x"] as? NSNumber)?.doubleValue ?? 0, 0.784, accuracy: 0.000001)
+    XCTAssertEqual((normalized.parameters["y"] as? NSNumber)?.doubleValue ?? 0, 0.962, accuracy: 0.000001)
+    XCTAssertTrue(normalized.consentDescription(targetLabel: nil).contains("(0.784, 0.962)"))
+    let pixel = try IOSPhoneOperation(request(method: "tap_xy",
+      raw: "{\"observation\":\"s1\",\"x\":123.5,\"y\":456.25}"))
+    XCTAssertEqual((pixel.parameters["x"] as? NSNumber)?.doubleValue ?? 0, 123.5, accuracy: 0.000001)
+    XCTAssertEqual((pixel.parameters["y"] as? NSNumber)?.doubleValue ?? 0, 456.25, accuracy: 0.000001)
+    XCTAssertTrue(pixel.consentDescription(targetLabel: nil).contains("(123.5, 456.25)"))
+    for boundary in [0.0, 1.0, 32767.0] {
+      let raw = "{\"observation\":\"s1\",\"x\":\(boundary),\"y\":\(boundary)}"
+      XCTAssertNoThrow(try IOSPhoneOperation(request(method: "tap_xy", raw: raw)))
     }
   }
 

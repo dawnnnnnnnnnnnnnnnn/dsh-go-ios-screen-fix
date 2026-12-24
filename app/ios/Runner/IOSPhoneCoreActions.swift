@@ -102,8 +102,10 @@ final class IOSPhoneCoreActions {
           point = element.point
           targetText = element.text
         case .tapXY:
+          let rawX = (plan.parameters["x"] as! NSNumber).doubleValue
+          let rawY = (plan.parameters["y"] as! NSNumber).doubleValue
           point = try screen.imagePoint(screen: token,
-            x: Double(plan.parameters["x"] as! Int), y: Double(plan.parameters["y"] as! Int), binding: binding)
+            x: rawX, y: rawY, binding: binding)
         case .scroll, .collect:
           if let id = (plan.parameters["id"] ?? plan.parameters["list"]) as? Int {
             let element = try screen.elementTarget(screen: token, id: id, binding: binding)
@@ -300,7 +302,7 @@ final class IOSPhoneCoreActions {
         return observed.screen
       }, confirm: {
         await consent.prepareClipboard(request, current: current)
-      }, allowUnreadableClipboard: true, current: current)
+      }, current: current)
       execution.clipboardLease = prepared.id
       execution.mayHaveActed = true
       guard await consent.waitForTarget(request, current: current) else {
@@ -316,9 +318,10 @@ final class IOSPhoneCoreActions {
       let checked = try await screen.revalidate(screen: prepared.focus, binding: execution.binding,
         fresh: returned, requiresTextInput: true, target: point, targetText: nil, strict: false, current: current)
       let evidence = try await screen.inspectInput(reply: returned, binding: execution.binding, current: current)
-      // No sensitive veto: the screen-wide word list and dot heuristic refused
-      // ordinary typing (even 你好) before anything was dispatched. The
-      // confirmation card is the guard that shows the exact text.
+      // The production sensitive-input refusal already ran in revalidate for
+      // this target (nearby labels and masked dots only; unrelated page text
+      // cannot block ordinary typing). The clipboard card separately shows the
+      // exact text before it is staged.
       //
       // The keyboard hint is advisory here too. A paste goes to the focused
       // field; it does not need a recognised key cap, and a third-party CJK

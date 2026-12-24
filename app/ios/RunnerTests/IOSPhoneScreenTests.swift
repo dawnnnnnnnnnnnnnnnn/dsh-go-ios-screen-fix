@@ -112,18 +112,21 @@ final class IOSPhoneScreenTests: XCTestCase {
   /// rules. Only the OCR candidates and pixels are synthetic, not the matcher.
   private func compare(_ before: Picture, _ after: Picture,
                        oldTexts: [IOSPhoneScreen.Text], newTexts: [IOSPhoneScreen.Text],
-                       input: Bool = false, target: CGPoint? = nil) async throws -> IOSPhoneScreen.FreshFrame {
+                       input: Bool = false, target: CGPoint? = nil,
+                       targetText: String? = nil, strict: Bool = true) async throws -> IOSPhoneScreen.FreshFrame {
     let script = ScriptedRecognition([oldTexts, newTexts])
     let screen = IOSPhoneScreen(recognize: { script.next($0) })
     let output = try await screen.observe(reply: reply(before), binding: binding,
       image: false, detail: false, current: { true })
     let fresh = try reply(after)
     let result = try await screen.revalidate(screen: output.screen, binding: binding,
-      fresh: fresh, requiresTextInput: input, target: target, current: { true })
+      fresh: fresh, requiresTextInput: input, target: target, targetText: targetText,
+      strict: strict, current: { true })
     XCTAssertEqual(result.nativeFrameID, fresh.metadata.nativeFrameId)
     await expect(.stale) {
       _ = try await screen.revalidate(screen: output.screen, binding: self.binding,
-        fresh: self.reply(after), requiresTextInput: input, target: target, current: { true })
+        fresh: self.reply(after), requiresTextInput: input, target: target, targetText: targetText,
+        strict: strict, current: { true })
     }
     return result
   }
@@ -691,6 +694,51 @@ final class IOSPhoneScreenTests: XCTestCase {
       _ = try await self.compare(before, after, oldTexts: [label], newTexts: [alternative],
         input: true, target: CGPoint(x: 0.2, y: 0.25))
     }
+  }
+
+  func testProductionSensitiveFieldStillRefusesDespiteFreshOcrMiss() async throws {
+    let scripted = ScriptedRecognition([[text("Password")], []])
+    let screen = IOSPhoneScreen(recognize: { scripted.next($0) })
+    let image = try picture()
+    let output = try await screen.observe(reply: reply(image), binding: binding,
+      image: false, detail: false, current: { true })
+    await expect(.sensitive) {
+      _ = try await screen.revalidate(screen: output.screen, binding: self.binding,
+        fresh: self.reply(image), requiresTextInput: true,
+        target: CGPoint(x: 0.2, y: 0.25), strict: false, current: { true })
+    }
+  }
+
+  func testProductionSensitiveLabelNearTargetRefusesTyping() async throws {
+    let label = text("Search articles")
+    let near = text("密码")
+    let image = try picture(width: 400, height: 300)
+    await expect(.sensitive) {
+      _ = try await self.compare(image, image, oldTexts: [label, near], newTexts: [label, near],
+        input: true, target: CGPoint(x: 0.2, y: 0.25), strict: false)
+    }
+  }
+
+  func testProductionSensitiveWordElsewhereDoesNotBlockOrdinaryTyping() async throws {
+    let field = text("Search articles")
+    let far = text("忘记密码", x: 0.1, y: 0.05, width: 0.3, height: 0.06)
+    let image = try picture(width: 400, height: 300)
+    _ = try await self.compare(image, image, oldTexts: [field, far], newTexts: [field, far],
+      input: true, target: CGPoint(x: 0.2, y: 0.25), strict: false)
+  }
+
+  func testTapXYAcceptsNormalisedFractionsInImagePoint() async throws {
+    let image = try picture(width: 400, height: 300)
+    let synthetic = text("Synthetic label")
+    let screen = IOSPhoneScreen(recognize: { _ in [synthetic] })
+    let output = try await screen.observe(reply: reply(image), binding: binding,
+      image: true, detail: false, current: { true })
+    let normalized = try screen.imagePoint(screen: output.screen, x: 0.784, y: 0.962, binding: binding)
+    XCTAssertEqual(normalized.x, 0.784, accuracy: 0.000001)
+    XCTAssertEqual(normalized.y, 0.962, accuracy: 0.000001)
+    let pixels = try screen.imagePoint(screen: output.screen, x: 200, y: 150, binding: binding)
+    XCTAssertEqual(pixels.x, 0.5, accuracy: 0.000001)
+    XCTAssertEqual(pixels.y, 0.5, accuracy: 0.000001)
   }
 
   func testTooManyThinRegionsAndExcessAreaRefuse() async throws {
