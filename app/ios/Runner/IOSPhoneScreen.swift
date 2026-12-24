@@ -820,8 +820,7 @@ final class IOSPhoneScreen {
     let halfH = max(48, CGFloat(height) * 0.08)
     let targetBox = CGRect(x: cx - halfW, y: cy - halfH, width: halfW * 2, height: halfH * 2)
     let nearby = texts.filter { item in
-      guard item.confidence.isFinite, item.confidence >= 0.2,
-        let box = topLeft(item.bounds) else { return false }
+      guard item.confidence.isFinite, let box = topLeft(item.bounds) else { return false }
       let rect = CGRect(x: box.minX * CGFloat(width), y: box.minY * CGFloat(height),
         width: box.width * CGFloat(width), height: box.height * CGFloat(height))
       return rect.intersects(targetBox)
